@@ -160,7 +160,7 @@ static int start_audio_output(void) {
     g_audio_port = sceAudioOutOpenPort(
         SCE_AUDIO_OUT_PORT_TYPE_BGM,
         AUDIO_PORT_FRAMES,
-        SCE_AUDIO_OUT_SAMPLE_RATE_48000,
+        48000,
         SCE_AUDIO_OUT_MODE_STEREO
     );
     if (g_audio_port < 0) return g_audio_port;
@@ -193,7 +193,7 @@ static int start_audio_output(void) {
 static int audio_output_thread(SceSize args, void *argp) {
     (void)args;
     (void)argp;
-    int current_rate = SCE_AUDIO_OUT_SAMPLE_RATE_48000;
+    int current_rate = 48000;
     int current_channels = 2;
 
     while (g_audio_running && sceAvPlayerIsActive(g_player)) {
