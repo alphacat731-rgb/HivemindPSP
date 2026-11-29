@@ -23,6 +23,8 @@ PSP_HEAP_SIZE_KB(-2048);
 
 #define W 480
 #define H 272
+#define VIDEO_W 368
+#define VIDEO_H 208
 #define FBW 512
 #define PACKETS 512
 #define MPEG_MODE 0
@@ -532,7 +534,7 @@ static void gu_video_frame(void *frame)
     sceGuTexImage(0, 512, 512, FBW, frame);
     v = (VideoVertex *)sceGuGetMemory(2 * sizeof(VideoVertex));
     v[0].u = 0; v[0].v = 0; v[0].x = 0; v[0].y = 0; v[0].z = 0;
-    v[1].u = W; v[1].v = H; v[1].x = W; v[1].y = H; v[1].z = 0;
+    v[1].u = VIDEO_W; v[1].v = VIDEO_H; v[1].x = W; v[1].y = H; v[1].z = 0;
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT |
                    GU_TRANSFORM_2D, 2, NULL, v);
     sceGuFinish();
@@ -967,12 +969,12 @@ static int play_intro(void)
                 int lateness = audio_clock - (int)video_due_pts;
 
                 /*
-                 * If decode/render falls more than 1.5 frames behind the
-                 * audible clock, consume the AVC AU but do not display it.
+                 * If decode/render falls more than two 20 FPS frame intervals behind
+                 * the audible clock, consume the AVC AU but do not display it.
                  * This lets playback catch up instead of building a backlog
                  * that looks like repeated freezes.
                  */
-                if (audio_stream_ready && lateness > 4500) {
+                if (audio_stream_ready && lateness > 9000) {
                     ++dropped_video_frames;
                     if (dropped_video_frames == 1 || (dropped_video_frames % 10) == 0) {
                         snprintf(logbuf, sizeof(logbuf),
