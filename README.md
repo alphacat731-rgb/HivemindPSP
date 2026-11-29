@@ -1,6 +1,6 @@
 # HivemindPSP
 
-A PSP homebrew video-player foundation with a dedicated **PSP-2000 Slim test profile**. The build reuses the native PSP H.264 + ATRAC3+ PSMF playback path that was confirmed to boot and play on a PSP-1004, then adds a sample-clocked A/V sync fix for the Slim test.
+A PSP homebrew video-player foundation with a dedicated **PSP-2000 Slim low-load test profile**. The build reuses the native PSP H.264 + ATRAC3+ PSMF playback path that was confirmed to boot and play on a PSP-1004, then adds a sample-clocked A/V sync fix for the Slim test.
 
 ## Startup
 
@@ -25,17 +25,17 @@ The Slim sync profile changes that:
 - Audio output runs on its own thread through blocking `sceAudioOutputBlocking`, so the video loop never waits for a sound buffer and the audio thread does not busy-poll the hardware every millisecond.
 - Each queued PCM buffer carries its own start and end PTS. While the audio driver is playing a buffer, the main thread interpolates the audible sample clock from that buffer's monotonic start time; when the blocking output call returns, the clock advances to the buffer's end PTS.
 - AVC access units are retained until their presentation timestamp is due.
-- The video decoder processes at most three access units per main-loop pass. When a decoded frame is more than 50 ms late relative to the audible clock, the player skips displaying that frame so it can catch up instead of building a visible backlog.
+- The video decoder processes at most three access units per main-loop pass. The low-load profile uses 368×208 H.264 Constrained Baseline video at 20 FPS with a 550 kbit/s peak bitrate, then scales the decoded image to fill the PSP 480×272 display. A frame is only skipped when it is more than 100 ms late, rather than after a single 50 ms interval.
 - The PSMF audio timestamp lead and measured ATRAC3+ encoder delay are accounted for when comparing video PTS to the audible audio clock.
 - Logs record skipped late frames, along with video PTS and the estimated played-audio PTS.
 
-The actual A/V smoothness still needs a physical PSP-2000 test. The PC-side build and media checks cannot prove hardware playback timing.
+The actual A/V smoothness still needs a physical PSP-2000 test. The PC-side build and media checks cannot prove hardware playback timing; this lower-load profile is intended to reduce decoder work, not a guarantee of flawless playback.
 
 ## Video playback technique
 
 The PSP does not play an ordinary MP4 directly through `sceMpeg`. The build converts the source movie to a PSP-compatible intermediate MP4, then creates one Sony PSMF/PMF movie containing both streams:
 
-- AVC/H.264 video on stream `0xE0`, at 480×272.
+- AVC/H.264 Constrained Baseline video on stream `0xE0`, at 368×208 and 20 FPS, scaled to the 480×272 PSP display.
 - ATRAC3+ audio on stream `0xBD`, 44.1 kHz stereo, retail 128 kbit/s frame size.
 - 2048-byte MPEG packs, PSMF stream descriptors, timestamps, GOP access-unit indexes and ATRAC3+ frame wrappers.
 
@@ -46,7 +46,7 @@ The PSP application uses the native `sceMpeg` mode-0 path, AVC and ATRAC3+ strea
 - `intro.mp4`: source video and soundtrack. Replace this file with the Hivemind video you want to play, keeping the filename.
 - `ICON0.png`: 144×80 XMB game icon.
 
-The workflow checks the input tracks, transcodes a clean H.264/AAC MP4, encodes the soundtrack to ATRAC3+, multiplexes the PMF, extracts both tracks for byte-level checks and fully decodes the recovered streams before compiling the PSP app.
+The workflow checks the input tracks, transcodes a low-load H.264/AAC MP4, encodes the soundtrack to ATRAC3+, multiplexes the PMF, extracts both tracks for byte-level checks and fully decodes the recovered streams before compiling the PSP app.
 
 ## Build with GitHub Actions
 
