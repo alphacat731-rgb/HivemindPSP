@@ -22,14 +22,14 @@ The first player used the PTS of the latest *decoded* ATRAC3+ buffer as its audi
 
 The Slim sync profile changes that:
 
-- Audio output runs on a dedicated higher-priority thread using non-blocking `sceAudioOutput`.
-- `sceAudioGetChannelRestLen` plus a monotonic system-time fallback estimate the samples that have actually played.
-- Every queued audio buffer carries its own start and end PTS.
-- AVC access units are retained as pending until their presentation timestamp is due; the player no longer decodes and discards a frame just because the audio clock has not caught up.
+- Audio output runs on its own thread through blocking `sceAudioOutputBlocking`, so the video loop never waits for a sound buffer and the audio thread does not busy-poll the hardware every millisecond.
+- Each queued PCM buffer carries its own start and end PTS. While the audio driver is playing a buffer, the main thread interpolates the audible sample clock from that buffer's monotonic start time; when the blocking output call returns, the clock advances to the buffer's end PTS.
+- AVC access units are retained until their presentation timestamp is due.
+- The video decoder processes at most three access units per main-loop pass. When a decoded frame is more than 50 ms late relative to the audible clock, the player skips displaying that frame so it can catch up instead of building a visible backlog.
 - The PSMF audio timestamp lead and measured ATRAC3+ encoder delay are accounted for when comparing video PTS to the audible audio clock.
-- Audio-buffer completion has a time-based fallback in case a driver reports a stale non-zero rest-length value.
+- Logs record skipped late frames, along with video PTS and the estimated played-audio PTS.
 
-The actual A/V result still needs a physical PSP-2000 test. The PC-side build and media checks cannot prove hardware playback timing.
+The actual A/V smoothness still needs a physical PSP-2000 test. The PC-side build and media checks cannot prove hardware playback timing.
 
 ## Video playback technique
 
