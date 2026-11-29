@@ -28,6 +28,7 @@ execute_process(
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/create_vita_assets.py"
             "${HIVEMIND_ASSET_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ICON0.png"
     RESULT_VARIABLE ASSET_RESULT
 )
 if(NOT ASSET_RESULT EQUAL 0)
