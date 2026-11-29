@@ -84,7 +84,7 @@ def main() -> int:
         (bool(out_video), "output has no video stream"),
         (out_video.get("codec_name") == "h264" if out_video else False, "video is not H.264"),
         (out_video.get("profile") == "Constrained Baseline" if out_video else False, "video is not Constrained Baseline"),
-        ((out_video.get("width"), out_video.get("height")) == (368, 208) if out_video else False, "video is not 480x272"),
+        ((out_video.get("width"), out_video.get("height")) == (368, 208) if out_video else False, "video is not 368x208"),
         (out_video.get("pix_fmt") == "yuv420p" if out_video else False, "video pixel format is not yuv420p"),
         (out_video.get("has_b_frames") == 0 if out_video else False, "video unexpectedly contains B-frames"),
         (out_video.get("avg_frame_rate") == "20/1" if out_video else False, "video is not 20 fps"),
