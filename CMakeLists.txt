@@ -46,8 +46,8 @@ target_link_libraries(HivemindVita
     vita2d ScePgf_stub jpeg png z
     SceAvPlayer_stub SceAudio_stub SceCtrl_stub SceDisplay_stub
     SceGxm_stub SceAppMgr_stub SceCommonDialog_stub
-    SceSysmodule_stub SceModulemgr_stub SceKernel_stub
-    SceThreadmgr_stub SceIofilemgr_stub m
+    SceSysmodule_stub SceKernelModulemgr_stub SceProcessmgr_stub
+    SceKernelThreadMgr_stub SceSysmem_stub SceIofilemgr_stub m
 )
 
 vita_create_self(HivemindVita.self HivemindVita)
