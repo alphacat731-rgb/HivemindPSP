@@ -1,18 +1,40 @@
 #!/usr/bin/env python3
-"""Create dependency-free, Vita-compatible indexed LiveArea PNG assets."""
+"""Create Vita-compatible indexed LiveArea PNG assets."""
 from pathlib import Path
 import math
 import struct
 import zlib
 import sys
 
+from PIL import Image
+
+
+def make_icon(source: Path, destination: Path):
+    """Use the repository's original ICON0.png without stretching it.
+
+    Vita LiveArea expects a square 128x128 icon. The repository artwork is
+    144x80, so it is fitted proportionally and centered on a dark square
+    background, then quantized to an indexed 8-bit PNG.
+    """
+    with Image.open(source) as original:
+        artwork = original.convert("RGBA")
+        artwork.thumbnail((128, 128), Image.Resampling.LANCZOS)
+
+        canvas = Image.new("RGBA", (128, 128), (5, 8, 16, 255))
+        position = ((128 - artwork.width) // 2, (128 - artwork.height) // 2)
+        canvas.alpha_composite(artwork, position)
+
+        indexed = canvas.convert("RGB").quantize(
+            colors=256,
+            method=Image.Quantize.MEDIANCUT,
+            dither=Image.Dither.NONE,
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        indexed.save(destination, format="PNG", optimize=True)
+
 
 def make_png(path: Path, width: int, height: int, mode: str):
-    """Write an opaque 8-bit indexed PNG (colour type 3).
-
-    Vita's LiveArea installer rejects RGBA PNGs. Building the palette PNG
-    directly keeps this script dependency-free and guarantees the encoding.
-    """
+    """Write an opaque 8-bit indexed PNG (colour type 3)."""
     palette = []
     palette_indices = {}
     rows = bytearray()
@@ -52,7 +74,6 @@ def make_png(path: Path, width: int, height: int, mode: str):
                 palette.append(rgb)
             rows.append(index)
 
-    # PLTE entries are RGB triples. Pad to 256 entries but retain 8-bit indices.
     palette_data = bytearray()
     for rgb in palette:
         palette_data.extend(rgb)
@@ -74,11 +95,17 @@ def make_png(path: Path, width: int, height: int, mode: str):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: create_vita_assets.py OUTPUT_DIR")
+    if len(sys.argv) != 3:
+        raise SystemExit(
+            "usage: create_vita_assets.py OUTPUT_DIR REPOSITORY_ICON0_PNG"
+        )
     root = Path(sys.argv[1])
+    original_icon = Path(sys.argv[2])
+    if not original_icon.is_file():
+        raise SystemExit(f"Repository icon not found: {original_icon}")
+
     live = root / "sce_sys" / "livearea" / "contents"
-    make_png(root / "sce_sys" / "icon0.png", 128, 128, "icon")
+    make_icon(original_icon, root / "sce_sys" / "icon0.png")
     make_png(live / "bg.png", 840, 500, "background")
     make_png(live / "startup.png", 280, 158, "startup")
     (live / "template.xml").write_text(
