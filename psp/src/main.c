@@ -291,7 +291,13 @@ static int atrac_thread(SceSize args, void *argp)
                 ((unsigned long long)samples * 1000000ULL) / 44100ULL;
 
             /* Protect against a zero rest-length reading just after submit. */
-            if (remaining > 0 || elapsed + 2000ULL < duration_us) {
+            /*
+             * Prefer the PSP's hardware rest-length counter, but keep a
+             * wall-clock fallback in case a CFW/driver reports a stale
+             * non-zero rest count after the nominal buffer duration.
+             */
+            if ((remaining > 0 && elapsed < duration_us + 6000ULL) ||
+                elapsed + 2000ULL < duration_us) {
                 sceKernelDelayThread(1000);
                 continue;
             }
