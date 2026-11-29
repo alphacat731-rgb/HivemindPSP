@@ -23,9 +23,10 @@ from build_intro_pmf import (
     pts_bytes, u16, u32,
 )
 
-VIDEO_W = 480
-VIDEO_H = 272
-VIDEO_FRAME_TICKS = 3003
+VIDEO_W = 368
+VIDEO_H = 208
+VIDEO_FPS = 20
+VIDEO_FRAME_TICKS = 90000 // VIDEO_FPS
 VIDEO_STREAM_ID = 0xE0
 AUDIO_STREAM_ID = 0xBD
 AUDIO_RATE = 44100
@@ -61,24 +62,25 @@ def probe(path: Path, ffprobe: str, *, input_format: str | None = None) -> dict:
 
 def encode_h264(source: Path, output: Path, ffmpeg: str, ffprobe: str) -> list[tuple[bytes, bool]]:
     vf = (
-        "scale=480:272:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-        "pad=480:272:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p"
+        "scale=368:208:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        "pad=368:208:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p"
     )
     run([
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
         "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
-        "-r", "30000/1001", "-fps_mode", "cfr",
-        "-c:v", "libx264", "-preset", "slow",
-        "-profile:v", "main", "-level:v", "3.0", "-pix_fmt", "yuv420p",
-        "-refs", "1", "-bf", "0", "-g", "48", "-keyint_min", "48",
+        "-r", str(VIDEO_FPS), "-fps_mode", "cfr",
+        "-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode",
+        "-profile:v", "baseline", "-level:v", "3.0", "-pix_fmt", "yuv420p",
+        "-refs", "1", "-bf", "0", "-g", "40", "-keyint_min", "40",
         "-sc_threshold", "0",
         "-x264-params",
-        "aud=1:repeat-headers=1:scenecut=0:bframes=0:ref=1:weightp=0:nal-hrd=vbr:vbv-maxrate=1200:vbv-bufsize=1800",
-        "-b:v", "900k", "-maxrate", "1200k", "-bufsize", "1800k",
+        "aud=1:repeat-headers=1:scenecut=0:bframes=0:ref=1:weightp=0:cabac=0:nal-hrd=vbr:vbv-maxrate=550:vbv-bufsize=1100:keyint=40:min-keyint=40",
+        "-b:v", "450k", "-maxrate", "550k", "-bufsize", "1100k",
         "-f", "h264", str(output),
     ])
     stream_info = probe(output, ffprobe, input_format="h264")["streams"][0]
     if (stream_info.get("codec_name") != "h264" or
+        stream_info.get("profile") != "Constrained Baseline" or
         stream_info.get("width") != VIDEO_W or
         stream_info.get("height") != VIDEO_H or
         stream_info.get("pix_fmt") != "yuv420p" or
@@ -555,7 +557,8 @@ def main() -> None:
             "output": str(target),
             "bytes": target.stat().st_size,
             "video": {
-                "profile": "Main",
+                "profile": "Constrained Baseline",
+                "fps": VIDEO_FPS,
                 "width": VIDEO_W,
                 "height": VIDEO_H,
                 "frames": len(access_units),

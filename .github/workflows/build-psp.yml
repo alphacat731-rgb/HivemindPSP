@@ -1,4 +1,4 @@
-name: Build HivemindPSP for PSP-1000
+name: Build HivemindPSP Slim A/V Sync
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ATRAC3+ PSMF and PSP EBOOT
+    name: Build synchronized ATRAC3+ PSMF and PSP Slim EBOOT
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -107,15 +107,21 @@ jobs:
           This is a homebrew shell and video-player foundation, not a
           complete game engine.
           EOF
-          zip -qr HivemindPSP_MemoryStick.zip dist
+          (cd dist && zip -qr ../HivemindPSP_MemoryStick.zip PSP README.txt)
           unzip -t HivemindPSP_MemoryStick.zip
+          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/EBOOT.PBP$'
+          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/INTRO.PMF$'
+          if unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^dist/'; then
+            echo "Install ZIP must have PSP/ at its root, not a dist/ wrapper."
+            exit 1
+          fi
           test -s dist/PSP/GAME/HivemindPSP/EBOOT.PBP
           test -s dist/PSP/GAME/HivemindPSP/INTRO.PMF
 
       - name: Upload PSP build and media diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: HivemindPSP-PSP1000-build
+          name: HivemindPSP-Slim-AVSync
           path: |
             HivemindPSP_MemoryStick.zip
             psp/EBOOT.PBP

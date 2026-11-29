@@ -6,6 +6,7 @@
 #include <pspgu.h>
 #include <pspge.h>
 #include <pspaudio.h>
+#include <psppower.h>
 #include <psputility.h>
 #include <psputility_avmodules.h>
 #include <pspmpeg.h>
@@ -22,6 +23,8 @@ PSP_HEAP_SIZE_KB(-2048);
 
 #define W 480
 #define H 272
+#define VIDEO_W 368
+#define VIDEO_H 208
 #define FBW 512
 #define PACKETS 512
 #define MPEG_MODE 0
@@ -29,6 +32,10 @@ PSP_HEAP_SIZE_KB(-2048);
 /* sceMpegGetAvcAu returns this while the ringbuffer has no complete AU yet. */
 #define LBP_MPEG_ERROR_NOT_COMPLETED 0x80618001u
 #define AUDIO_BUFS 4
+/* ATRACDEnc's measured 4464-sample encoder delay at 44.1 kHz. */
+#define ATRAC_ENCODER_DELAY_SAMPLES 4464
+#define ATRAC_ENCODER_DELAY_TICKS ((ATRAC_ENCODER_DELAY_SAMPLES * 90000 + 22050) / 44100)
+#define AUDIO_DEFAULT_PTS 85069U
 #define PMF_PATH "ms0:/PSP/GAME/HivemindPSP/INTRO.PMF"
 #define LOG_PATH "ms0:/PSP/GAME/HivemindPSP/PLAYBACK.LOG"
 #define ROOT_LOG_PATH "ms0:/PLAYBACK.LOG"
@@ -52,10 +59,18 @@ typedef struct {
     volatile int paused;
     volatile int error;
     int output_size;
+    int samples_per_buffer;
     void *buffers[AUDIO_BUFS];
+    unsigned int buffer_pts[AUDIO_BUFS];
+    unsigned int buffer_end_pts[AUDIO_BUFS];
     int head;
     int tail;
     int count;
+    volatile int active;
+    unsigned int active_pts;
+    unsigned int active_end_pts;
+    unsigned int played_pts;
+    unsigned long long active_started_us;
 } AtracOutput;
 
 /* Small ATRAC3+ buffers are retained for the app lifetime because the PSP
@@ -242,20 +257,39 @@ static int atrac_thread(SceSize args, void *argp)
     AtracOutput *out = *(AtracOutput **)argp;
     (void)args;
 
+    /*
+     * Keep audio output on its own thread, but let the PSP audio driver block
+     * until each buffer has played. The main thread can then interpolate the
+     * audible sample clock from the active buffer's monotonic start time
+     * without polling the audio driver every millisecond.
+     */
     while (!out->done) {
         void *buffer = NULL;
-
-        if (out->paused) {
-            sceKernelDelayThread(1000);
-            continue;
-        }
+        int channel, volume;
+        unsigned int start_pts, end_pts;
 
         if (sceKernelWaitSema(out->lock, 1, NULL) < 0) {
             sceKernelDelayThread(1000);
             continue;
         }
-        if (out->count > 0)
+
+        if (!out->paused && out->count > 0 && !out->active) {
             buffer = out->buffers[out->head];
+            channel = out->channel;
+            volume = out->volume;
+            start_pts = out->buffer_pts[out->head];
+            end_pts = out->buffer_end_pts[out->head];
+            out->active_pts = start_pts;
+            out->active_end_pts = end_pts;
+            out->active_started_us =
+                (unsigned long long)sceKernelGetSystemTimeWide();
+            out->active = 1;
+        } else {
+            channel = out->channel;
+            volume = out->volume;
+            start_pts = 0;
+            end_pts = 0;
+        }
         sceKernelSignalSema(out->lock, 1);
 
         if (!buffer) {
@@ -264,20 +298,30 @@ static int atrac_thread(SceSize args, void *argp)
         }
 
         {
-            int ret = sceAudioOutputBlocking(out->channel, out->volume, buffer);
+            int ret = sceAudioOutputBlocking(channel, volume, buffer);
             if (ret < 0) {
-                out->error = ret;
-                out->done = 1;
+                if (sceKernelWaitSema(out->lock, 1, NULL) >= 0) {
+                    out->error = ret;
+                    out->done = 1;
+                    out->active = 0;
+                    sceKernelSignalSema(out->lock, 1);
+                }
                 break;
             }
         }
 
-        sceKernelWaitSema(out->lock, 1, NULL);
-        if (out->count > 0) {
-            out->head = (out->head + 1) % AUDIO_BUFS;
-            out->count--;
+        if (sceKernelWaitSema(out->lock, 1, NULL) >= 0) {
+            if (out->count > 0 && out->active &&
+                out->buffer_end_pts[out->head] == end_pts) {
+                out->played_pts = end_pts;
+                out->active = 0;
+                out->head = (out->head + 1) % AUDIO_BUFS;
+                out->count--;
+            } else {
+                out->active = 0;
+            }
+            sceKernelSignalSema(out->lock, 1);
         }
-        sceKernelSignalSema(out->lock, 1);
     }
     return 0;
 }
@@ -293,8 +337,11 @@ static int atrac_start(AtracOutput *out, int es_output_size)
     out->channel = -1;
     out->volume = PSP_AUDIO_VOLUME_MAX;
     out->output_size = es_output_size;
+    out->samples_per_buffer = es_output_size / 4;
+    out->played_pts = AUDIO_DEFAULT_PTS;
 
-    if (es_output_size <= 0 || (es_output_size & 3) != 0)
+    if (es_output_size <= 0 || (es_output_size & 3) != 0 ||
+        out->samples_per_buffer < 64 || (out->samples_per_buffer & 63) != 0)
         return -1;
 
     if (g_atrac_output_size != es_output_size) {
@@ -323,7 +370,8 @@ static int atrac_start(AtracOutput *out, int es_output_size)
     if (out->lock < 0)
         return out->lock;
 
-    out->thread = sceKernelCreateThread("LBPPSP ATRAC", atrac_thread, 0x3E,
+    /* Higher scheduling priority keeps the audio channel fed during AVC decode. */
+    out->thread = sceKernelCreateThread("Hivemind ATRAC", atrac_thread, 0x18,
                                         0x4000, PSP_THREAD_ATTR_USER, NULL);
     if (out->thread < 0)
         return out->thread;
@@ -331,7 +379,7 @@ static int atrac_start(AtracOutput *out, int es_output_size)
     if (sceKernelStartThread(out->thread, sizeof(arg), &arg) < 0)
         return -3;
 
-    playback_log("ATRAC3+ output queue started (four 64-byte-aligned buffers)");
+    playback_log("ATRAC3+ output queue started (four buffers, hardware-clocked audio thread)");
     return 0;
 }
 
@@ -347,19 +395,71 @@ static void *atrac_reserve_buffer(AtracOutput *out)
     return buffer;
 }
 
-static int atrac_queue_buffer(AtracOutput *out)
+static int atrac_queue_buffer(AtracOutput *out, unsigned int pts)
 {
     int ret = -1;
-    if (out->lock < 0)
+    unsigned int duration_ticks;
+
+    if (out->lock < 0 || out->samples_per_buffer <= 0)
         return ret;
+
+    duration_ticks = (unsigned int)(
+        ((unsigned long long)out->samples_per_buffer * 90000ULL + 22050ULL) /
+        44100ULL
+    );
+
     sceKernelWaitSema(out->lock, 1, NULL);
     if (out->count < AUDIO_BUFS) {
+        out->buffer_pts[out->tail] = pts;
+        out->buffer_end_pts[out->tail] = pts + duration_ticks;
         out->tail = (out->tail + 1) % AUDIO_BUFS;
         out->count++;
         ret = 0;
     }
     sceKernelSignalSema(out->lock, 1);
     return ret;
+}
+
+/* Return the PTS represented by samples already played by the audio device. */
+/* Interpolate the PTS of the samples currently playing on the PSP channel. */
+static int atrac_playback_clock(AtracOutput *out)
+{
+    int active, samples;
+    unsigned int start_pts, end_pts, completed_pts;
+    unsigned long long started_us, now, elapsed, played_samples;
+    unsigned int clock_pts;
+
+    if (out->lock < 0)
+        return (int)out->played_pts;
+
+    sceKernelWaitSema(out->lock, 1, NULL);
+    active = out->active;
+    samples = out->samples_per_buffer;
+    start_pts = out->active_pts;
+    end_pts = out->active_end_pts;
+    completed_pts = out->played_pts;
+    started_us = out->active_started_us;
+    sceKernelSignalSema(out->lock, 1);
+
+    if (!active || samples <= 0)
+        return (int)completed_pts;
+
+    now = (unsigned long long)sceKernelGetSystemTimeWide();
+    elapsed = now - started_us;
+    played_samples = (elapsed * 44100ULL) / 1000000ULL;
+
+    if (played_samples > (unsigned long long)samples)
+        played_samples = (unsigned long long)samples;
+
+    clock_pts = start_pts + (unsigned int)(
+        (played_samples * 90000ULL + 22050ULL) / 44100ULL
+    );
+
+    if ((int)clock_pts < (int)completed_pts)
+        clock_pts = completed_pts;
+    if ((int)clock_pts > (int)end_pts)
+        clock_pts = end_pts;
+    return (int)clock_pts;
 }
 
 static int atrac_pending_buffers(AtracOutput *out)
@@ -434,7 +534,7 @@ static void gu_video_frame(void *frame)
     sceGuTexImage(0, 512, 512, FBW, frame);
     v = (VideoVertex *)sceGuGetMemory(2 * sizeof(VideoVertex));
     v[0].u = 0; v[0].v = 0; v[0].x = 0; v[0].y = 0; v[0].z = 0;
-    v[1].u = W; v[1].v = H; v[1].x = W; v[1].y = H; v[1].z = 0;
+    v[1].u = VIDEO_W; v[1].v = VIDEO_H; v[1].x = W; v[1].y = H; v[1].z = 0;
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT |
                    GU_TRANSFORM_2D, 2, NULL, v);
     sceGuFinish();
@@ -468,9 +568,12 @@ static int play_intro(void)
     int rb_size, mpeg_size;
     SceInt32 offset = 0, stream_size = 0, unknown = 0, decode_status = 0;
     SceInt32 atrac_es_size = 0, atrac_out_size = 0;
-    int audio_init = 1, audio_clock = 90000;
+    int audio_init = 1, audio_clock = (int)AUDIO_DEFAULT_PTS;
+    unsigned int audio_next_pts = AUDIO_DEFAULT_PTS;
+    int video_pending = 0;
     unsigned int previous = 0;
-    int frames = 0, video_decode_calls = 0, audio_decode_calls = 0;
+    int frames = 0, dropped_video_frames = 0;
+    int video_decode_calls = 0, audio_decode_calls = 0;
     int video_wait_polls = 0, audio_wait_polls = 0;
     unsigned long long first_frame_wait_start = 0;
     unsigned long long last_frame_time = 0;
@@ -712,7 +815,7 @@ static int play_intro(void)
         SceCtrlData pad;
         unsigned int pressed;
         int available, video_got = -1, audio_got = -1;
-        int video_frames_this_step = 0;
+        int video_units_this_step = 0;
 
         sceCtrlReadBufferPositive(&pad, 1);
         pressed = pad.Buttons & ~previous;
@@ -769,14 +872,21 @@ static int play_intro(void)
                         goto cleanup;
                     }
                     audio_init = 0;
-                    if (audio_au->iPts == 0xFFFFFFFFu)
-                        audio_clock += 4180;
-                    else
-                        audio_clock = (int)audio_au->iPts;
-                    if (atrac_queue_buffer(&audio) < 0) {
-                        set_playback_failure("Queuing decoded ATRAC3+ audio", -13);
-                        goto cleanup;
+                    {
+                        unsigned int audio_pts =
+                            audio_au->iPts == 0xFFFFFFFFu ?
+                            audio_next_pts : (unsigned int)audio_au->iPts;
+                        unsigned int frame_ticks = (unsigned int)(
+                            ((unsigned long long)audio.samples_per_buffer * 90000ULL + 22050ULL) /
+                            44100ULL
+                        );
+                        audio_next_pts = audio_pts + frame_ticks;
+                        if (atrac_queue_buffer(&audio, audio_pts) < 0) {
+                            set_playback_failure("Queuing decoded ATRAC3+ audio", -13);
+                            goto cleanup;
+                        }
                     }
+                    audio_clock = atrac_playback_clock(&audio);
                     audio_wait_polls = 0;
                 } else {
                     ++audio_wait_polls;
@@ -793,30 +903,57 @@ static int play_intro(void)
             }
         }
 
-        /* Decode video close to the latest audio timestamp, at most 3 frames. */
-        while (video_frames_this_step < 3) {
+        /*
+         * Audio is the master clock. Keep an AVC AU pending until its PTS is
+         * due; never decode an early frame and then throw it away.
+         */
+        while (video_units_this_step < 3) {
             int decoded;
-            video_got = sceMpegGetAvcAu(&mpeg, video_stream, video_au, &unknown);
-            if (video_got != 0) {
+            unsigned int video_due_pts;
+
+            if (!video_pending) {
+                video_got = sceMpegGetAvcAu(&mpeg, video_stream, video_au, &unknown);
+                if (video_got != 0) {
+                    ++video_wait_polls;
+                    if (video_wait_polls == 1 || (video_wait_polls % 240) == 0) {
+                        snprintf(logbuf, sizeof(logbuf),
+                                 "AVC AU pending: ret=0x%08X polls=%d input=%u/%u frames=%d",
+                                 (unsigned int)video_got, video_wait_polls,
+                                 input.read_bytes, input.total, frames);
+                        playback_log(logbuf);
+                    }
+                    if (video_got == LBP_MPEG_ERROR_NOT_COMPLETED)
+                        video_got = -1;
+                    break;
+                }
+                video_pending = 1;
+                video_wait_polls = 0;
+            } else {
+                video_got = 0;
+            }
+
+            audio_clock = atrac_playback_clock(&audio);
+            video_due_pts = (unsigned int)video_au->iPts + ATRAC_ENCODER_DELAY_TICKS;
+            if (audio_stream_ready &&
+                video_au->iPts != 0xFFFFFFFFu &&
+                (int)video_due_pts > audio_clock) {
                 ++video_wait_polls;
-                if (video_wait_polls == 1 || (video_wait_polls % 240) == 0) {
+                if (video_wait_polls == 1 || (video_wait_polls % 60) == 0) {
                     snprintf(logbuf, sizeof(logbuf),
-                             "AVC AU pending: ret=0x%08X polls=%d input=%u/%u frames=%d",
-                             (unsigned int)video_got, video_wait_polls,
-                             input.read_bytes, input.total, frames);
+                             "AVC waiting for audible audio clock: video_pts=%u due_pts=%u audio_played_pts=%d",
+                             (unsigned int)video_au->iPts, video_due_pts, audio_clock);
                     playback_log(logbuf);
                 }
-                if (video_got == LBP_MPEG_ERROR_NOT_COMPLETED)
-                    video_got = -1;
+                sceKernelDelayThread(1000);
                 break;
             }
-            video_wait_polls = 0;
+
             last_playback_stage = "Decoding AVC frame to eDRAM";
             decoded = sceMpegAvcDecode(&mpeg, video_au, FBW, &frame, &decode_status);
             ++video_decode_calls;
             if (video_decode_calls == 1 || (video_decode_calls % 30) == 0) {
                 snprintf(logbuf, sizeof(logbuf),
-                         "AVC decode #%d: ret=%d status=%d pts=%u audio_pts=%d",
+                         "AVC decode #%d: ret=%d status=%d pts=%u audio_played_pts=%d",
                          video_decode_calls, decoded, decode_status,
                          (unsigned int)video_au->iPts, audio_clock);
                 playback_log(logbuf);
@@ -825,21 +962,40 @@ static int play_intro(void)
                 set_playback_failure("Decoding AVC frame to eDRAM", decoded);
                 goto cleanup;
             }
+
+            video_pending = 0;
+            ++video_units_this_step;
             if (decode_status == 1) {
-                if (audio_clock > 90000 &&
-                    (int)video_au->iPts > audio_clock + 3003)
-                    break;
-                last_playback_stage = "Submitting decoded frame to GU";
-                gu_video_frame(frame);
-                ++frames;
-                ++video_frames_this_step;
-                last_frame_time =
-                    (unsigned long long)sceKernelGetSystemTimeWide();
-                if (frames == 1 || (frames % 30) == 0) {
-                    snprintf(logbuf, sizeof(logbuf),
-                             "GU frame submitted: frames=%d video_pts=%u audio_pts=%d",
-                             frames, (unsigned int)video_au->iPts, audio_clock);
-                    playback_log(logbuf);
+                int lateness = audio_clock - (int)video_due_pts;
+
+                /*
+                 * If decode/render falls more than two 20 FPS frame intervals behind
+                 * the audible clock, consume the AVC AU but do not display it.
+                 * This lets playback catch up instead of building a backlog
+                 * that looks like repeated freezes.
+                 */
+                if (audio_stream_ready && lateness > 9000) {
+                    ++dropped_video_frames;
+                    if (dropped_video_frames == 1 || (dropped_video_frames % 10) == 0) {
+                        snprintf(logbuf, sizeof(logbuf),
+                                 "Late AVC frame skipped: dropped=%d lateness=%d ticks video_pts=%u audio_pts=%d",
+                                 dropped_video_frames, lateness,
+                                 (unsigned int)video_au->iPts, audio_clock);
+                        playback_log(logbuf);
+                    }
+                } else {
+                    last_playback_stage = "Submitting decoded frame to GU";
+                    gu_video_frame(frame);
+                    ++frames;
+                    last_frame_time =
+                        (unsigned long long)sceKernelGetSystemTimeWide();
+                    if (frames == 1 || (frames % 30) == 0) {
+                        snprintf(logbuf, sizeof(logbuf),
+                                 "GU frame submitted: frames=%d video_pts=%u audio_played_pts=%d dropped=%d",
+                                 frames, (unsigned int)video_au->iPts, audio_clock,
+                                 dropped_video_frames);
+                        playback_log(logbuf);
+                    }
                 }
             }
         }
@@ -873,7 +1029,7 @@ static int play_intro(void)
             }
         }
 
-        if (video_got != 0 && audio_got != 0)
+        if ((video_got != 0 && audio_got != 0) || video_pending)
             sceKernelDelayThread(1000);
     }
 
@@ -956,6 +1112,16 @@ int main(void)
     int startup_status;
 
     playback_log("Application booted");
+    {
+        int power_result = scePowerSetClockFrequency(333, 333, 166);
+        char power_message[128];
+        snprintf(power_message, sizeof(power_message),
+                 "Slim performance clock: request=%d cpu=%d MHz bus=%d MHz",
+                 power_result,
+                 scePowerGetCpuClockFrequencyInt(),
+                 scePowerGetBusClockFrequencyInt());
+        playback_log(power_message);
+    }
     setup_callbacks();
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
