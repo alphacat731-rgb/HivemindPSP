@@ -1,0 +1,130 @@
+name: Build HivemindPSP for PSP-1000
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ATRAC3+ PSMF and PSP EBOOT
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install media and encoder dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg cmake build-essential zip
+
+      - name: Validate video and XMB icon
+        run: python scripts/validate_assets.py --video intro.mp4 --icon ICON0.png --ffprobe ffprobe
+
+      - name: Create a clean PSP-compatible intermediate MP4
+        run: |
+          python scripts/prepare_intro_mp4.py \
+            --input intro.mp4 \
+            --output build/HIVEMIND_VIDEO_CLEAN.mp4
+
+      - name: Build ATRACDEnc with PSP 744-byte ATRAC3+ frames
+        run: |
+          chmod +x scripts/build_atracdenc.sh
+          scripts/build_atracdenc.sh build/atracdenc
+          test -s build/atracdenc
+          test -s build/atracdenc.LICENSE
+
+      - name: Build multiplexed AVC + ATRAC3+ PSMF
+        run: |
+          python scripts/build_intro_psmf.py \
+            --input build/HIVEMIND_VIDEO_CLEAN.mp4 \
+            --encoder build/atracdenc \
+            --output build/INTRO.PMF \
+            --test-at3-output build/ATRAC3P_TEST.at3
+          test -s build/INTRO.PMF
+          test -s build/ATRAC3P_TEST.at3
+
+      - name: Prepare PSP toolchain
+        run: docker pull pspdev/pspdev:latest
+
+      - name: Clean PSP build
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/psp \
+            pspdev/pspdev:latest make clean
+
+      - name: Compile PSP executable and EBOOT.PBP
+        run: |
+          set -o pipefail
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/psp \
+            pspdev/pspdev:latest make 2>&1 | tee build/psp-build.log
+          if grep -q "could not fixup imports" build/psp-build.log; then
+            echo "PSPSDK import-table fixup failed; refusing to package this EBOOT."
+            exit 1
+          fi
+
+      - name: Validate EBOOT and XMB assets
+        run: python scripts/validate_pbp.py psp/EBOOT.PBP --title HivemindPSP --icon ICON0.png
+
+      - name: Assemble Memory Stick package
+        run: |
+          mkdir -p dist/PSP/GAME/HivemindPSP
+          cp psp/EBOOT.PBP dist/PSP/GAME/HivemindPSP/EBOOT.PBP
+          cp build/INTRO.PMF dist/PSP/GAME/HivemindPSP/INTRO.PMF
+          cat > dist/README.txt <<'EOF'
+          HivemindPSP - PSP homebrew video-player build
+
+          Copy the PSP folder to the root of the Memory Stick.
+          Launch Game > Memory Stick > HivemindPSP.
+
+          The application starts with a plain black screen for two seconds,
+          then automatically plays INTRO.PMF. When playback finishes, the
+          HivemindPSP menu appears.
+
+          INTRO.PMF contains H.264 video and ATRAC3+ audio in one Sony PSMF
+          container. No separate PCM sidecar is required.
+          PLAYBACK.LOG is written in this game folder, with a fallback at
+          ms0:/PLAYBACK.LOG.
+
+          There is intentionally no loading-screen image, PIC0 overlay or
+          PIC1 background. ICON0.png is embedded as the XMB game icon.
+
+          This is a homebrew shell and video-player foundation, not a
+          complete game engine.
+          EOF
+          zip -qr HivemindPSP_MemoryStick.zip dist
+          unzip -t HivemindPSP_MemoryStick.zip
+          test -s dist/PSP/GAME/HivemindPSP/EBOOT.PBP
+          test -s dist/PSP/GAME/HivemindPSP/INTRO.PMF
+
+      - name: Upload PSP build and media diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: HivemindPSP-PSP1000-build
+          path: |
+            HivemindPSP_MemoryStick.zip
+            psp/EBOOT.PBP
+            build/HIVEMIND_VIDEO_CLEAN.mp4
+            build/INTRO.PMF
+            build/ATRAC3P_TEST.at3
+            build/atracdenc
+            build/atracdenc.LICENSE
+            build/atracdenc-source.tar.gz
+            ICON0.png
+          if-no-files-found: error
+          retention-days: 14
