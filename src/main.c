@@ -31,6 +31,11 @@ static volatile int g_audio_error = 0;
 
 static int audio_output_thread(SceSize args, void *argp);
 
+/* These two exports are present in the official SceAvPlayer stub library,
+ * although current public VitaSDK headers omit their prototypes. */
+extern int sceAvPlayerStreamCount(SceAvPlayerHandle handle);
+extern int sceAvPlayerEnableStream(SceAvPlayerHandle handle, uint32_t stream_id);
+
 static uint32_t align_up_u32(uint32_t value, uint32_t alignment) {
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
@@ -136,8 +141,10 @@ static int open_video_player(const char *path) {
     init_data.memoryReplacement.allocateTexture = av_allocate_texture;
     init_data.memoryReplacement.deallocateTexture = av_deallocate_texture;
     init_data.basePriority = 0xA0;
-    init_data.numOutputVideoFrameBuffers = 2;
-    init_data.autoStart = SCE_TRUE;
+    /* Match the working Vita-Media-Player configuration: allow six
+       decoded frames and explicitly start after enabling the streams. */
+    init_data.numOutputVideoFrameBuffers = 6;
+    init_data.autoStart = SCE_FALSE;
     init_data.debugLevel = 0;
 
     g_player = sceAvPlayerInit(&init_data);
@@ -148,6 +155,55 @@ static int open_video_player(const char *path) {
     }
 
     result = sceAvPlayerAddSource(g_player, path);
+    if (result < 0) {
+        sceAvPlayerClose(g_player);
+        g_player = (SceAvPlayerHandle)-1;
+        return result;
+    }
+
+    /* AddSource is asynchronous. Wait for stream metadata, then explicitly
+       enable both the video and audio streams before starting playback.
+       Without this, some MP4s play audio while GetVideoData never yields
+       displayable frames. */
+    int stream_count = 0;
+    for (int attempt = 0; attempt < 1500; ++attempt) {
+        stream_count = sceAvPlayerStreamCount(g_player);
+        if (stream_count > 0) break;
+        sceKernelDelayThread(10000);
+    }
+    if (stream_count <= 0) {
+        sceAvPlayerClose(g_player);
+        g_player = (SceAvPlayerHandle)-1;
+        return stream_count < 0 ? stream_count : -2;
+    }
+
+    int video_enabled = 0;
+    for (uint32_t i = 0; i < (uint32_t)stream_count; ++i) {
+        SceAvPlayerStreamInfo stream_info;
+        memset(&stream_info, 0, sizeof(stream_info));
+        result = sceAvPlayerGetStreamInfo(g_player, i, &stream_info);
+        if (result < 0) continue;
+
+        if (stream_info.type == SCE_AVPLAYER_VIDEO ||
+            stream_info.type == SCE_AVPLAYER_AUDIO) {
+            result = sceAvPlayerEnableStream(g_player, i);
+            if (result < 0) {
+                sceAvPlayerClose(g_player);
+                g_player = (SceAvPlayerHandle)-1;
+                return result;
+            }
+            if (stream_info.type == SCE_AVPLAYER_VIDEO)
+                video_enabled = 1;
+        }
+    }
+
+    if (!video_enabled) {
+        sceAvPlayerClose(g_player);
+        g_player = (SceAvPlayerHandle)-1;
+        return -3;
+    }
+
+    result = sceAvPlayerStart(g_player);
     if (result < 0) {
         sceAvPlayerClose(g_player);
         g_player = (SceAvPlayerHandle)-1;
