@@ -82,6 +82,33 @@ jobs:
           grep -q 'modules/reAvPlayer.suprx' build/vpk-files.txt
           grep -q 'sce_sys/param.sfo' build/vpk-files.txt
 
+      - name: Validate Vita LiveArea PNG encoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          import zipfile
+
+          expected = {
+              "sce_sys/icon0.png": (128, 128),
+              "sce_sys/livearea/contents/bg.png": (840, 500),
+              "sce_sys/livearea/contents/startup.png": (280, 158),
+          }
+          with zipfile.ZipFile("build/HivemindVita.vpk") as package:
+              for name, dimensions in expected.items():
+                  data = package.read(name)
+                  if data[:8] != b"\x89PNG\r\n\x1a\n":
+                      raise SystemExit(f"{name}: invalid PNG signature")
+                  width, height = struct.unpack(">II", data[16:24])
+                  bit_depth, color_type, compression, filtering, interlace = data[24:29]
+                  if (width, height) != dimensions:
+                      raise SystemExit(f"{name}: unexpected dimensions {width}x{height}")
+                  if bit_depth != 8 or color_type != 3 or interlace != 0:
+                      raise SystemExit(
+                          f"{name}: expected non-interlaced indexed 8-bit PNG; "
+                          f"got depth={bit_depth}, colour_type={color_type}, "
+                          f"interlace={interlace}")
+                  print(f"OK: {name} {width}x{height}, indexed 8-bit PNG")
+
       - name: Upload Vita VPK
         uses: actions/upload-artifact@v4
         with:
