@@ -1,6 +1,6 @@
 # HivemindPSP
 
-A PSP homebrew video-player foundation for the **PSP-1000 / PSP-1004** family. This project reuses the native PSP video path from the working LBPPSP2008 PSP-1000 build, while keeping Hivemind's own media and icon separate.
+A PSP homebrew video-player foundation with a dedicated **PSP-2000 Slim test profile**. The build reuses the native PSP H.264 + ATRAC3+ PSMF playback path that was confirmed to boot and play on a PSP-1004, then adds a sample-clocked A/V sync fix for the Slim test.
 
 ## Startup
 
@@ -10,6 +10,27 @@ A PSP homebrew video-player foundation for the **PSP-1000 / PSP-1004** family. T
 
 There is **no loading-screen image**, no `LOADING.RGBA`, no XMB `PIC0.PNG` overlay and no `PIC1.PNG` background. The repository's `ICON0.png` is used as the XMB game icon.
 
+## PSP Slim profile
+
+At startup, this build requests a 333 MHz CPU / 166 MHz bus clock through PSPSDK's power API and records the requested and reported clock values in `PLAYBACK.LOG`. The PSP-2000 Slim has 64 MB of main RAM, compared with 32 MB in the PSP-1000. Both generations support the same 333 MHz maximum CPU clock; the Slim profile uses that clock request and additional memory headroom rather than assuming a faster CPU.
+
+This setting is intended for the PSP-2000 test. It is not a claim that the Slim's CPU has a higher maximum frequency than the PSP-1000.
+
+## Audio/video synchronization
+
+The first player used the PTS of the latest *decoded* ATRAC3+ buffer as its audio clock. That timestamp can lead the sound actually coming out of the speakers by several queued buffers. It also decoded a video frame before checking its PTS, which meant an early frame could be consumed and dropped instead of being held until presentation time.
+
+The Slim sync profile changes that:
+
+- Audio output runs on a dedicated higher-priority thread using non-blocking `sceAudioOutput`.
+- `sceAudioGetChannelRestLen` plus a monotonic system-time fallback estimate the samples that have actually played.
+- Every queued audio buffer carries its own start and end PTS.
+- AVC access units are retained as pending until their presentation timestamp is due; the player no longer decodes and discards a frame just because the audio clock has not caught up.
+- The PSMF audio timestamp lead and measured ATRAC3+ encoder delay are accounted for when comparing video PTS to the audible audio clock.
+- Audio-buffer completion has a time-based fallback in case a driver reports a stale non-zero rest-length value.
+
+The actual A/V result still needs a physical PSP-2000 test. The PC-side build and media checks cannot prove hardware playback timing.
+
 ## Video playback technique
 
 The PSP does not play an ordinary MP4 directly through `sceMpeg`. The build converts the source movie to a PSP-compatible intermediate MP4, then creates one Sony PSMF/PMF movie containing both streams:
@@ -18,7 +39,7 @@ The PSP does not play an ordinary MP4 directly through `sceMpeg`. The build conv
 - ATRAC3+ audio on stream `0xBD`, 44.1 kHz stereo, retail 128 kbit/s frame size.
 - 2048-byte MPEG packs, PSMF stream descriptors, timestamps, GOP access-unit indexes and ATRAC3+ frame wrappers.
 
-The PSP application uses the native `sceMpeg` mode-0 path, AVC and ATRAC3+ stream registration, `sceMpegMallocAvcEsBuf`, `sceMpegGetAvcAu` / `sceMpegAvcDecode`, and `sceMpegGetAtracAu` / `sceMpegAtracDecode`. Video is presented through eDRAM, and audio is fed through four aligned buffers. These are the same core techniques as the PSPRelay-style LBPPSP2008 PSP-1000 build that was tested successfully.
+The PSP application uses the native `sceMpeg` mode-0 path, AVC and ATRAC3+ stream registration, `sceMpegMallocAvcEsBuf`, `sceMpegGetAvcAu` / `sceMpegAvcDecode`, and `sceMpegGetAtracAu` / `sceMpegAtracDecode`. Video is presented through eDRAM.
 
 ## Source assets
 
@@ -29,7 +50,7 @@ The workflow checks the input tracks, transcodes a clean H.264/AAC MP4, encodes 
 
 ## Build with GitHub Actions
 
-Push to `main` or run **Build HivemindPSP for PSP-1000** manually from the Actions tab. The workflow:
+Push to `main` or run **Build HivemindPSP Slim A/V Sync** manually from the Actions tab. The workflow:
 
 1. Validates `intro.mp4` and `ICON0.png`.
 2. Creates `build/HIVEMIND_VIDEO_CLEAN.mp4`.
@@ -48,7 +69,7 @@ ms0:/PSP/GAME/HivemindPSP/
     INTRO.PMF
 ```
 
-If playback fails, retrieve `PLAYBACK.LOG` from the game folder or `ms0:/PLAYBACK.LOG`.
+If playback fails or remains out of sync, retrieve `PLAYBACK.LOG` from the game folder or `ms0:/PLAYBACK.LOG`. The log includes the clock request, video PTS and estimated played-audio PTS.
 
 ## Local build dependencies
 
