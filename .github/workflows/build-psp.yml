@@ -109,44 +109,8 @@ jobs:
           EOF
           (cd dist && zip -qr ../HivemindPSP_MemoryStick.zip PSP README.txt)
           unzip -t HivemindPSP_MemoryStick.zip
-          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/EBOOT.PBP
-
-      - name: Upload PSP build and media diagnostics
-        uses: actions/upload-artifact@v4
-        with:
-          name: HivemindPSP-Slim-AVSync
-          path: |
-            HivemindPSP_MemoryStick.zip
-            psp/EBOOT.PBP
-            build/HIVEMIND_VIDEO_CLEAN.mp4
-            build/INTRO.PMF
-            build/ATRAC3P_TEST.at3
-            build/atracdenc
-            build/atracdenc.LICENSE
-            build/atracdenc-source.tar.gz
-            ICON0.png
-          if-no-files-found: error
-          retention-days: 14
-
-          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/INTRO.PMF
-
-      - name: Upload PSP build and media diagnostics
-        uses: actions/upload-artifact@v4
-        with:
-          name: HivemindPSP-Slim-AVSync
-          path: |
-            HivemindPSP_MemoryStick.zip
-            psp/EBOOT.PBP
-            build/HIVEMIND_VIDEO_CLEAN.mp4
-            build/INTRO.PMF
-            build/ATRAC3P_TEST.at3
-            build/atracdenc
-            build/atracdenc.LICENSE
-            build/atracdenc-source.tar.gz
-            ICON0.png
-          if-no-files-found: error
-          retention-days: 14
-
+          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/EBOOT.PBP$'
+          unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^PSP/GAME/HivemindPSP/INTRO.PMF$'
           if unzip -Z1 HivemindPSP_MemoryStick.zip | grep -q '^dist/'; then
             echo "Install ZIP must have PSP/ at its root, not a dist/ wrapper."
             exit 1
