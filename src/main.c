@@ -365,6 +365,10 @@ static int play_intro(void) {
         if (have_frame) draw_video_frame(&video_frame);
         vita2d_end_drawing();
         vita2d_swap_buffers();
+
+        /* Decoder-owned frame memory may be recycled as soon as the next
+           frame is requested. Fence GXM before returning to SceAvPlayer. */
+        vita2d_wait_rendering_done();
     }
 
     stop_audio_output();
