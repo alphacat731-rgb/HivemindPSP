@@ -297,7 +297,6 @@ static int play_intro(void) {
     int have_frame = 0;
 
     while (sceAvPlayerIsActive(g_player)) {
-        sceDisplayWaitVblankStart();
         SceAvPlayerFrameInfo next_frame;
         memset(&next_frame, 0, sizeof(next_frame));
         if (sceAvPlayerGetVideoData(g_player, &next_frame)) {
@@ -323,7 +322,6 @@ static int show_menu(int last_error) {
     SceCtrlData pad;
 
     for (;;) {
-        sceDisplayWaitVblankStart();
         vita2d_start_drawing();
         vita2d_clear_screen();
         if (font) {
@@ -359,7 +357,6 @@ static int show_menu(int last_error) {
             if (font) vita2d_free_pgf(font);
             return 0;
         }
-        sceKernelDelayThread(8000);
     }
 }
 
@@ -370,6 +367,7 @@ int main(void) {
         return 1;
     }
 
+    /* Let vita2d perform one VBlank wait in swap_buffers per frame. */
     vita2d_set_vblank_wait(1);
     vita2d_set_clear_color(RGBA8(0, 0, 0, 255));
 
